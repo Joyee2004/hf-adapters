@@ -182,3 +182,33 @@ Notes
   another, so node noise that comes and goes can land on one mode only. Use
   --rounds 4 or more and read the paired table, which says whether a
   difference is outside noise.
+
+
+Encoder / embedding models
+--------------------------
+
+Add --encoder to the runner: it runs scripts/run_multicard_encoder_smoke.py
+instead (default model ibm-granite/granite-embedding-278m-multilingual).
+Every other option (modes, --rounds, --iterations, SPYRE_DEVICES, -- ARGS)
+works the same:
+
+    export SPYRE_DEVICES=0,1 && nohup python3 scripts/run_profiling_modes.py --encoder \
+        --out enc_tp2.jsonl --rounds 2 > enc_tp2.out 2>&1 &
+    python3 scripts/compare_multicard_runs.py enc_tp2.jsonl
+
+Defaults: --dtype float16 --prompt-file scripts/prompts.txt --batch 64
+--forwards-per-run 16. An encoder has no tokens to generate, so a timed run is
+--forwards-per-run backbone forwards of one batch (the counterpart of 128
+decode steps); --max-new-tokens / --min-new-tokens don't apply. Other models
+and knobs go after --, e.g.:
+
+    ... --encoder --out enc.jsonl -- --model ibm-granite/granite-embedding-125m-english \
+        --batch 16 --forwards-per-run 32 --max-length 128
+
+With several cards the model is sharded (tp_plan="auto"); -- --tp-plan none
+loads a full replica per card instead (label gets " replica").
+
+The compare shows First fwd ms, Fwd ms (mean per forward) and Seq/s
+(batch / Fwd ms) in place of TTFT, ITL and Tok/s; Gen s is all forwards of a
+run. Wall s, Wall-exp s and Export s mean the same as for the decoder.
+Labels look like "enc float16 b64 f16 ws2 prof".

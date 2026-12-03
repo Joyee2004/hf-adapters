@@ -21,6 +21,14 @@ mode per round, finishing every iteration of a mode before starting the next:
   prof   --with-profiling
   light  --with-profiling with PROFILE_LEVEL=light
 
+``--encoder`` runs ``scripts/run_multicard_encoder_smoke.py`` instead, for
+embedding / encoder models (defaults: ``--batch 64 --forwards-per-run 16``;
+each timed run is that many forwards of one batch)::
+
+    SPYRE_DEVICES=0,1 python3 scripts/run_profiling_modes.py --encoder \
+        --out enc_tp2.jsonl --rounds 2
+    python3 scripts/compare_multicard_runs.py enc_tp2.jsonl
+
 Each mode is one process that loads and compiles once, then does
 ``--iterations`` timed generate runs (default 6: with ``--with-profiling`` the
 first warms the profiler up and the next 5 are recorded, via
@@ -72,6 +80,7 @@ import time
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SMOKE = os.path.join("scripts", "run_multicard_smoke.py")
+_ENCODER_SMOKE = os.path.join("scripts", "run_multicard_encoder_smoke.py")
 # Local disk on the pod, so trace export time isn't set by a network or
 # shared filesystem.
 _DEFAULT_TRACE_ROOT = "/tmp/spyre_traces"
@@ -89,6 +98,15 @@ DEFAULT_SMOKE_ARGS = [
     "--batch", "64",
     "--max-new-tokens", "128",
     "--min-new-tokens", "128",
+]  # fmt: skip
+
+# --encoder: run_multicard_encoder_smoke.py; a timed run is --forwards-per-run
+# backbone forwards of one batch instead of a generate().
+DEFAULT_ENCODER_SMOKE_ARGS = [
+    "--dtype", "float16",
+    "--prompt-file", "scripts/prompts.txt",
+    "--batch", "64",
+    "--forwards-per-run", "16",
 ]  # fmt: skip
 
 
@@ -159,6 +177,15 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--encoder",
+        action="store_true",
+        help=(
+            "Run scripts/run_multicard_encoder_smoke.py (embedding / encoder "
+            "models, default ibm-granite/granite-embedding-278m-multilingual) "
+            "instead of the decoder smoke test; pass --model etc. after --."
+        ),
+    )
+    parser.add_argument(
         "--master-port",
         default="29500",
         help="torchrun rendezvous port (default: 29500).",
@@ -196,7 +223,10 @@ def main(argv: list[str] | None = None) -> None:
     env["PYTHONPATH"] = os.pathsep.join(
         p for p in (_REPO_ROOT, env.get("PYTHONPATH")) if p
     )
-    smoke_args = _merge(DEFAULT_SMOKE_ARGS, extra)
+    smoke_script = _ENCODER_SMOKE if args.encoder else _SMOKE
+    smoke_args = _merge(
+        DEFAULT_ENCODER_SMOKE_ARGS if args.encoder else DEFAULT_SMOKE_ARGS, extra
+    )
 
     # Each round runs every mode once; reversing every other round gives each
     # mode the same average position, so drift over the session cancels.
@@ -206,7 +236,7 @@ def main(argv: list[str] | None = None) -> None:
         for mode in (modes if r % 2 else modes[::-1])
     ]
     print(
-        f"{args.out}: modes {', '.join(modes)} x {args.iterations} iterations"
+        f"{args.out}: {'encoder ' if args.encoder else ''}modes {', '.join(modes)} x {args.iterations} iterations"
         + (f", {args.rounds} interleaved rounds" if args.rounds > 1 else "")
         + f" on SPYRE_DEVICES={spyre_devices} ({nproc} rank(s))",
         flush=True,
@@ -225,7 +255,7 @@ def main(argv: list[str] | None = None) -> None:
             "torchrun",
             f"--nproc-per-node={nproc}",
             f"--master-port={args.master_port}",
-            _SMOKE,
+            smoke_script,
             *smoke_args,
             "--iterations", str(args.iterations),
             "--results-json", args.out,

@@ -72,6 +72,10 @@ to spot a round that is off from the others::
 
     python3 scripts/compare_multicard_runs.py before.jsonl --per-round
 
+Encoder runs (``run_profiling_modes.py --encoder``) are compared the same
+way; their tables show ``First fwd ms``, ``Fwd ms`` and ``Seq/s`` in place of
+TTFT, ITL and Tok/s (columns with no value in any row are left out).
+
 Needs no torch; it can run on a laptop after copying the JSONL off the pod.
 """
 
@@ -90,7 +94,21 @@ _METRICS = [
     ("wall_noexport_s", "Wall-exp s", "{:.3f}"),
     ("export_s", "Export s", "{:.3f}"),
     ("tok_s", "Tok/s", "{:.3f}"),
+    # Encoder runs (run_multicard_encoder_smoke.py): no TTFT / ITL; Gen s is
+    # the run's --forwards-per-run forwards.
+    ("fwd_first_ms", "First fwd ms", "{:.3f}"),
+    ("fwd_ms", "Fwd ms", "{:.3f}"),
+    ("seq_s", "Seq/s", "{:.3f}"),
 ]
+
+# Computed per line from other metrics, never taken as a max across ranks.
+_DERIVED = {"tok_s", "seq_s"}
+
+
+def _shown(rows: list[dict]) -> list[tuple[str, str, str]]:
+    """The metrics with a value in at least one row (drops decoder-only or
+    encoder-only columns from the other kind's tables)."""
+    return [m for m in _METRICS if any(r.get(m[0]) is not None for r in rows)]
 
 
 # Summed over each process's kept runs (one trace per process), then averaged
@@ -167,7 +185,7 @@ def _add_rank_max(records: list[dict]) -> list[dict]:
                 if statuses == {"PASS"}
                 else "/".join(sorted(statuses - {"PASS"}))
             )
-            for key in [k for k, _, _ in _METRICS if k != "tok_s"]:
+            for key in [k for k, _, _ in _METRICS if k not in _DERIVED]:
                 vals = [x[key] for x in run if x.get(key) is not None]
                 m[key] = max(vals) if vals else None
             out.append(m)
@@ -212,6 +230,8 @@ def _group(records: list[dict], skip_first: int) -> dict[str, dict]:
     for r in records:
         itl = r.get("steady_itl_ms")
         r["tok_s"] = r["batch"] * 1000.0 / itl if itl else None
+        fwd = r.get("fwd_ms")
+        r["seq_s"] = r["batch"] * 1000.0 / fwd if fwd else None
         groups.setdefault(_key(r), []).append(r)
 
     rows = {}
@@ -300,7 +320,8 @@ def _print_paired(records: list[dict], skip_first: int, base_name: str) -> None:
             pairs.append((k, rounds[base_key]))
     if not pairs:
         return
-    keys = [k for k, _, _ in _METRICS if k != "tok_s"]
+    present = [m for rs in rounds.values() for m in rs.values()]
+    keys = [k for k, _, _ in _shown(present) if k not in _DERIVED]
     headers = ["Run vs baseline", "Rounds"] + [h for k, h, _ in _METRICS if k in keys]
     table = [headers]
     for label, base in pairs:
@@ -367,13 +388,13 @@ def _cell(value, fmt: str, base) -> str:
 
 def _print_table(rows: list[tuple[str, dict, dict | None]]) -> None:
     """Print (run name, row, baseline row or None) tuples as an aligned table."""
-    headers = ["Run", "N", "Status"] + [h for _, h, _ in _METRICS]
+    metrics = _shown([row for _, row, _ in rows])
+    headers = ["Run", "N", "Status"] + [h for _, h, _ in metrics]
     table = [headers]
     for name, row, base in rows:
         cells = [name, row["runs"], row["status"]]
         cells += [
-            _cell(row[key], fmt, base[key] if base else None)
-            for key, _, fmt in _METRICS
+            _cell(row[key], fmt, base[key] if base else None) for key, _, fmt in metrics
         ]
         table.append(cells)
 
@@ -470,7 +491,9 @@ def main(argv: list[str] | None = None) -> None:
         "ones on profiled runs); N = kept/total lines."
     )
     print(
-        "Tok/s = batch / steady ITL (decode throughput).  Wall s = per-run wall "
+        "Tok/s = batch / steady ITL (decode throughput); encoder runs: Fwd ms "
+        "= mean forward, Seq/s = batch / Fwd ms, Gen s = all forwards of a run.  "
+        "Wall s = per-run wall "
         "clock (generate, profiler step incl. any export, output checks); "
         "Wall-exp s = Wall s minus the export.  Export s = profiler stop, event "
         "parsing and trace write, once per trace (summed over a process's runs).  "
