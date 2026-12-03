@@ -289,9 +289,12 @@ def run_multicard_encoder_smoke_test(
     # ── Phase 3: timed runs ────────────────────────────────────────────────
     for run_idx in range(num_iterations):
         print(f"\n{'=' * 20} Run Model... (run {run_idx + 1}/{num_iterations})")
-        gen_t0 = time.perf_counter()
+        gen_t0 = time.perf_counter()  # replaced below once run_ctx is entered
         try:
             with run_ctx() if run_ctx is not None else contextlib.nullcontext():
+                # Start after run_ctx's gc.collect() and barrier, so gen_s is
+                # the forwards only (like wall_s, which starts there too).
+                gen_t0 = time.perf_counter()
                 h, times = _run()
                 # Inside the ctx so gen_s excludes e.g. the profiler step.
                 result["gen_s"] = time.perf_counter() - gen_t0
