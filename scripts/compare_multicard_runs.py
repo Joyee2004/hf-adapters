@@ -76,6 +76,13 @@ Encoder runs (``run_profiling_modes.py --encoder``) are compared the same
 way; their tables show ``First fwd ms``, ``Fwd ms`` and ``Seq/s`` in place of
 TTFT, ITL and Tok/s (columns with no value in any row are left out).
 
+``--side-by-side`` puts every label of every file into one table per card,
+each against one baseline: the first file's first label, or ``--baseline``
+(e.g. an off run recorded without the profiler installed, next to another
+build's off / prof / light runs)::
+
+    python3 scripts/compare_multicard_runs.py enc_off.jsonl enc_tp2.jsonl --side-by-side
+
 Needs no torch; it can run on a laptop after copying the JSONL off the pod.
 """
 
@@ -438,6 +445,15 @@ def main(argv: list[str] | None = None) -> None:
             "table of mean durations per mode."
         ),
     )
+    parser.add_argument(
+        "--side-by-side",
+        action="store_true",
+        help=(
+            "With several files: one table per card holding every label of "
+            "every file, all compared against one baseline (--baseline LABEL "
+            "from the first file; default: its first label)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     loaded = {path: _add_rank_max(_load(path)) for path in args.results}
@@ -445,7 +461,43 @@ def main(argv: list[str] | None = None) -> None:
     if not any(versions.values()):
         sys.exit("no runs found")
 
-    if len(versions) == 1:
+    if args.side_by_side:
+        if len(versions) < 2:
+            sys.exit("--side-by-side needs two or more files")
+        if args.per_round:
+            sys.exit("--per-round applies to a single file")
+        first = versions[args.results[0]]
+        if not first:
+            sys.exit(f"{args.results[0]}: no runs found")
+        base_name = _base_name(first, args.baseline or next(iter(first)))
+        if not any(row["name"] == base_name for row in first.values()):
+            sys.exit(f"baseline {base_name!r} not found in {args.results[0]}")
+        names = {path: os.path.basename(path) for path in args.results}
+        # One table per card (rank0, rank1, max; "" on single-card runs).
+        suffixes = list(
+            dict.fromkeys(
+                row["suffix"] for rows in versions.values() for row in rows.values()
+            )
+        )
+        for suffix in suffixes:
+            base = first.get(base_name + suffix)
+            print(f"\n== {suffix.strip() or 'single card'}")
+            table = []
+            for path, rows in versions.items():
+                for row in rows.values():
+                    if row["suffix"] != suffix:
+                        continue
+                    is_base = row is base
+                    table.append(
+                        (
+                            f"{names[path]}: {row['name']}" + (" *" if is_base else ""),
+                            row,
+                            None if is_base else base,
+                        )
+                    )
+            _print_table(table)
+        print(f"\n* baseline ({names[args.results[0]]}: {base_name}).", end="  ")
+    elif len(versions) == 1:
         rows = next(iter(versions.values()))
         # --baseline may name the label with or without a card (`` rank0``).
         base_name = _base_name(rows, args.baseline or next(iter(rows)))
